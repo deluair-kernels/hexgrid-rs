@@ -20,10 +20,10 @@ Medians in milliseconds for nine runs after one warmup. Workers apply to Rust an
 
 | Grid | Workers | Rust | Clang | Python | R | vs Clang | vs Python | vs R | Max ID error |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| H3 9 | 1 | 25.430 | 42.130 | 54.416 | 61.689 | 1.66× | 2.14× | 2.43× | 0 |
-| H3 9 | 10 | 4.010 | 6.097 | 54.416 | 61.689 | 1.52× | 13.57× | 15.39× | 0 |
-| S2 16 | 1 | 1.500 | 1.852 | 8.162 | 4.872 | 1.23× | 5.44× | 3.25× | 0 |
-| S2 16 | 10 | 0.377 | 0.396 | 8.162 | 4.872 | 1.05× | 21.67× | 12.93× | 0 |
+| H3 9 | 1 | 24.959 | 41.867 | 52.974 | 61.582 | 1.68× | 2.12× | 2.47× | 0 |
+| H3 9 | 10 | 3.756 | 5.680 | 52.974 | 61.582 | 1.51× | 14.10× | 16.39× | 0 |
+| S2 16 | 1 | 1.495 | 1.852 | 8.167 | 4.863 | 1.24× | 5.46× | 3.25× | 0 |
+| S2 16 | 10 | 0.376 | 0.396 | 8.167 | 4.863 | 1.05× | 21.70× | 12.92× | 0 |
 
 | Grid | Sum of IDs modulo 2⁶⁴ | Largest checksum difference | Largest absolute rollup error ($ thousands) |
 |---|---:|---:|---:|
@@ -75,7 +75,7 @@ Missing, non-finite or out-of-range coordinates yield nulls. Latitude must be wi
 
 ## Rust
 
-Use `hexgrid-core` from `crates/hexgrid-core` with `arrow-array` 57.3.3.
+Use `hexgrid-core` from `crates/hexgrid-core` with `arrow-array` 60.3.0.
 
 ```rust
 use arrow_array::{Float64Array, UInt64Array};

@@ -23,6 +23,10 @@ Run `./scripts/verify.sh`. [Measurements](../benchmarks/results.json) include in
 - File checks cover quoted CSV, missing JSON keys, exact integer and decimal-string IDs, schema errors, existing-output protection and removal of incomplete outputs. IANA coordinates exercise every supported level plus disk, children, compaction, parent and rollup operations.
 - The full NOAA inventory replaces the repeated time-zone timing fixture. Every station ID is compared across engines and through the gzip CSV to Parquet path. FDIC comparisons check each matched office ID and each group’s count and asset sum against Python using integer weights.
 
+## Dependency change
+
+Both crates use Arrow 60.3.0. The CLI uses Parquet 60.3.0, removing the transitive thrift 0.23.0 dependency flagged by [GHSA-jx7g-767m-86hp](https://github.com/advisories/GHSA-jx7g-767m-86hp). Rust consumers passing arrays across the library boundary need the same major version of arrow-array.
+
 ## Limits
 
 Timings apply to the indexing kernels on this host. S2’s C baseline is a local implementation. R uses s2 and h3r. The scalar fallback has no separate host timing. H3 containment inherits h3o’s longitude model. S2 polygons must fit the vertex-mean hemisphere. The predicates use floating point and cannot guarantee exact boundary decisions for degenerate rings. Compaction and JSON arrays require memory proportional to the input. Only the CLI and Arrow library are shipped. There is no loadable DuckDB or GDAL extension.

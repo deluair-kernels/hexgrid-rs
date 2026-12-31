@@ -316,6 +316,10 @@ def integration(tmp, grid, points):
             run("index", level, path)["cell"]
             == oracle(grid, coords, level) + [None] * 3
         ), (grid, level)
+    for codec in ["NONE", "snappy", "zstd", "gzip"]:
+        pq.write_table(pa.table({"lat": lat, "lon": lon}), path, compression=codec)
+        assert run("index", 5, path)["cell"] == oracle(grid, coords, 5)
+
     cid = oracle(grid, points[:1], 5)[0]
     ids = [cid, None]
     if grid == "h3":

@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
+#include <stdatomic.h>
 
 static const double radians = 0x1.1df46a2529d39p-6;
 static uint16_t lut[1024];
@@ -47,9 +49,9 @@ static uint64_t s2(double lat, double lon, int level) {
     }
     unsigned i=quantize(u), j=quantize(v), state=f&1;
     uint64_t pos=0;
-    for (int shift=28; shift>=0; shift-=4) {
+    for (int shift=28; shift+4>30-level; shift-=4) {
         unsigned code=lut[(((i>>shift)&15)<<6) | (((j>>shift)&15)<<2) | state];
-        pos=(pos<<8) | (code>>2);
+        pos |= (uint64_t)(code>>2) << (2*shift);
         state=code&3;
     }
     uint64_t bit=UINT64_C(1)<<(2*(30-level));
@@ -62,8 +64,40 @@ static uint64_t now(void) {
     return (uint64_t)t.tv_sec*1000000000 + t.tv_nsec;
 }
 
+typedef struct {
+    const double *lat, *lon;
+    H3Index *out;
+    size_t n;
+    atomic_size_t next;
+    int h3, level;
+} job;
+
+static void project(job *j, size_t begin, size_t end) {
+    for (size_t i=begin; i<end; ++i) {
+        double a=j->lat[i], b=j->lon[i];
+        if (!(fabs(a)<=90 && fabs(b)<=180)) {
+            j->out[i]=0;
+            continue;
+        }
+        LatLng p={a*radians,b*radians};
+        if (j->h3) {
+            if (latLngToCell(&p,j->level,j->out+i)) abort();
+        } else j->out[i]=s2(p.lat,p.lng,j->level);
+    }
+}
+
+static void *index_chunk(void *arg) {
+    job *j = arg;
+    for (;;) {
+        size_t start=atomic_fetch_add_explicit(&j->next,1024,memory_order_relaxed);
+        if (start>=j->n) break;
+        project(j,start,start+1024>j->n?j->n:start+1024);
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv) {
-    if (argc!=5) return 1;
+    if (argc!=6) return 1;
     int h3=!strcmp(argv[1],"h3"), level=atoi(argv[2]);
     if (level<0 || level>(h3?15:30)) return 1;
     FILE *in=fopen(argv[3],"rb");
@@ -74,23 +108,32 @@ int main(int argc, char **argv) {
     size_t n=size/16;
     double *data=malloc(size);
     H3Index *out=malloc(n*sizeof(*out));
-    if (!data || !out || fread(data,16,n,in)!=n) return 1;
+    H3Index *first=malloc(n*sizeof(*first));
+    if (!data || !out || !first || fread(data,16,n,in)!=n) return 1;
     fclose(in);
     init();
+    int threads=atoi(argv[5]);
+    if (threads<1 || threads>256) return 1;
+    pthread_t handles[256];
+    job work={data,data+n,out,n,0,h3,level};
     for (int run=0; run<10; ++run) {
         uint64_t t=now();
-        for (size_t i=0; i<n; ++i) {
-            LatLng p={data[i]*radians,data[n+i]*radians};
-            if (h3) {
-                if (latLngToCell(&p,level,out+i)) return 1;
-            } else out[i]=s2(p.lat,p.lng,level);
-        }
+        atomic_store(&work.next,0);
+        for (int i=1; i<threads; i++)
+            if (pthread_create(handles+i,NULL,index_chunk,&work)) return 1;
+        if (threads==1) project(&work,0,n);
+        else index_chunk(&work);
+        for (int i=1; i<threads; i++)
+            if (pthread_join(handles[i],NULL)) return 1;
         __asm__ volatile("" : : "r"(out) : "memory");
         uint64_t dt=now()-t;
+        if (!run) memcpy(first,out,n*sizeof(*out));
+        else if (memcmp(first,out,n*sizeof(*out))) abort();
         if (run) printf("%llu\n",(unsigned long long)dt);
     }
     FILE *file=fopen(argv[4],"wb");
     if (!file || fwrite(out,sizeof(*out),n,file)!=n || fclose(file)) return 1;
+    free(first);
     free(out);
     free(data);
     return 0;

@@ -20,13 +20,18 @@ fn main() {
     let (lat, lon) = values.split_at(values.len() / 2);
     let lat = Float64Array::from(lat.to_vec());
     let lon = Float64Array::from(lon.to_vec());
+    let workers = args[5].parse().unwrap();
     let mut last = None;
     for i in 0..10 {
         let t = Instant::now();
-        let out = black_box(grid.index(level, black_box(&lat), black_box(&lon)).unwrap());
+        let out = black_box(
+            grid.index_with_threads(level, black_box(&lat), black_box(&lon), workers)
+                .unwrap(),
+        );
         let ns = t.elapsed().as_nanos();
         assert_eq!(out.nulls().map_or(0, |b| b.null_count()), 0);
         if i > 0 {
+            assert_eq!(last.as_ref(), Some(&out));
             println!("{ns}")
         }
         last = Some(out);

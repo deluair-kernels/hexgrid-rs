@@ -1,3 +1,4 @@
+mod input;
 use arrow_array::{ArrayRef, Float64Array, RecordBatch, UInt64Array};
 use arrow_schema::{DataType as D, Field, Schema};
 use hexgrid_core::{Expansion, Grid, Mode, Rollup, parse_polygon};
@@ -6,11 +7,11 @@ use std::{env, fs::File, sync::Arc};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const LIMIT: usize = 10_000_000;
-const USAGE: &str =
-    "hexgrid h3|s2 index|parent|children|disk|rollup LEVEL_OR_K IN.parquet OUT.parquet
-hexgrid h3|s2 compact IN.parquet OUT.parquet
+const USAGE: &str = "hexgrid h3|s2 index|parent|children|disk|rollup LEVEL_OR_K INPUT OUT.parquet
+hexgrid h3|s2 compact INPUT OUT.parquet
 hexgrid h3|s2 fill LEVEL center|full|overlap WKT_POLYGON OUT.parquet
-hexgrid h3|s2 fill-column LEVEL center|full|overlap IN.parquet OUT.parquet";
+hexgrid h3|s2 fill-column LEVEL center|full|overlap INPUT OUT.parquet
+INPUT accepts Parquet, CSV, JSON or JSONL (optional gzip for text)";
 
 fn column<'a, T: 'static>(b: &'a RecordBatch, name: &str) -> Result<&'a T> {
     b.column_by_name(name)
@@ -69,8 +70,15 @@ fn main() -> Result<()> {
             .values()
             .to_vec();
     } else {
-        let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&args[expected - 2])?)?;
-        let input = builder.schema();
+        let (input, batches) = input::open(&args[expected - 2])?;
+        let mut names = std::collections::HashSet::new();
+        if input
+            .fields
+            .iter()
+            .any(|f| f.name().is_empty() || !names.insert(f.name()))
+        {
+            return Err("empty or duplicate field name".into());
+        }
         let require = |name: &str, d: D| -> Result<()> {
             if input.field_with_name(name)?.data_type() != &d {
                 return Err(format!("expected {name} {d}").into());
@@ -111,7 +119,7 @@ fn main() -> Result<()> {
                 true,
             )];
         }
-        reader = Some(builder.with_batch_size(65536).build()?);
+        reader = Some(batches);
     }
     let schema = Arc::new(Schema::new(fields));
     let file = File::create_new(output)?;

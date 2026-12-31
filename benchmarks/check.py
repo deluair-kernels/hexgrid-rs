@@ -4,13 +4,18 @@
 # ///
 """Run native kernels, independent grid checks and Parquet round trips."""
 
+import csv
 import hashlib
 import json
+import os
 import platform
+import shutil
 import statistics
 import subprocess as sp
 import tempfile
 import time
+import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 
 import h3
@@ -19,7 +24,10 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import s2sphere as s
+from build import build
 
+STATIONS = Path("data/stations.csv.gz")
+BANKS = Path("data/banks.csv")
 ZONE = Path("/usr/share/zoneinfo/zone.tab")
 LOOKUP = np.array(s.LOOKUP_POS, dtype=np.uint64)
 BIN = Path("target/release/hexgrid")
@@ -77,23 +85,57 @@ def oracle(grid, points, level):
     ]
 
 
-def native(exe, grid, level, path):
+def native(exe, grid, level, path, threads):
     dest = path.with_suffix(".out")
-    ns = sp.check_output([exe, grid, str(level), path, dest], text=True)
-    times = list(map(int, ns.split()))
-    assert len(times) == 9 and min(times) > 0
-    return np.fromfile(dest, dtype=np.uint64), times
+    ns = sp.check_output([exe, grid, str(level), path, dest, str(threads)], text=True)
+    return np.fromfile(dest, dtype=np.uint64), list(map(int, ns.split()))
 
 
-def measure(tmp, points, grid, level):
+def r_kernel(grid, level, path):
+    dest = path.with_suffix(".txt")
+    ns = sp.check_output(
+        ["Rscript", "benchmarks/reference.R", grid, str(level), path, dest], text=True
+    )
+    tokens = dest.read_text().splitlines()
+    ids = np.array(
+        [int(t.ljust(16, "0") if grid == "s2" else t, 16) for t in tokens],
+        dtype=np.uint64,
+    )
+    return ids, list(map(int, ns.split()))
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def measure(tmp, lat, lon, grid, level, threads):
     path = tmp / "points"
-    lat, lon = np.tile(np.array(points).T, (1, 512))
     np.stack([lat, lon]).tofile(path)
-    rust, rt = native("target/release/hexgrid-bench", grid, level, path)
-    c, ct = native(tmp / "reference", grid, level, path)
-    expected = np.tile(np.array(oracle(grid, points, level), dtype=np.uint64), 512)
-    for ids in [rust, c]:
-        np.testing.assert_array_equal(ids, expected)
+    expected = np.array(oracle(grid, zip(lat, lon), level), dtype=np.uint64)
+    samples, parity = {}, {}
+
+    def check(name, ids, ns):
+        assert len(ns) == 9 and min(ns) > 0
+        assert ids.shape == expected.shape and ids.dtype == expected.dtype
+        errors = np.maximum(ids, expected) - np.minimum(ids, expected)
+        parity[name] = {
+            "mismatches": int(np.count_nonzero(errors)),
+            "max_abs_error": int(errors.max()),
+            "checksum_u64": str(int(ids.sum(dtype=np.uint64))),
+            "checksum_delta": int(ids.sum(dtype=np.uint64))
+            - int(expected.sum(dtype=np.uint64)),
+            "ids_sha256": sha(ids.tobytes()),
+        }
+        np.testing.assert_array_equal(ids, expected, err_msg=name)
+        samples[name] = ns
+
+    for n in sorted({1, threads}):
+        for engine, exe in [
+            ("rust", "target/release/hexgrid-bench"),
+            ("clang", tmp / "reference"),
+        ]:
+            check(f"{engine}_{n}", *native(exe, grid, level, path, n))
+
     pt = []
     for _ in range(10):
         start = time.perf_counter_ns()
@@ -107,17 +149,140 @@ def measure(tmp, points, grid, level):
             )
         pt.append(time.perf_counter_ns() - start)
         np.testing.assert_array_equal(py, expected)
-    samples = {"rust": rt, "c": ct, "python": pt[1:]}
-    med = {k: statistics.median(v) for k, v in samples.items()}
+    check("python", py, pt[1:])
+    if shutil.which("Rscript"):
+        check("r", *r_kernel(grid, level, path))
+    med = {k: statistics.median(v) / 1e6 for k, v in samples.items()}
     return {
         "level": level,
         "rows": len(lat),
+        "distinct_cells": int(np.unique(expected).size),
         "samples_ns": samples,
-        "median_ns": med,
-        "speedup": {k: med[k] / med["rust"] for k in ("python", "c")},
-        "checksum_u64": str(int(expected.sum(dtype=np.uint64))),
-        "ids_sha256": hashlib.sha256(expected.tobytes()).hexdigest(),
+        "median_ms": med,
+        "speedup": {
+            f"rust_{n}": {
+                k: med[k] / med[f"rust_{n}"]
+                for k in (f"clang_{n}", "python", "r")
+                if k in med
+            }
+            for n in sorted({1, threads})
+        },
+        "oracle": "h3.api.basic_int" if grid == "h3" else "s2sphere",
+        "inputs_soa_sha256": sha(path.read_bytes()),
+        "parity": parity,
+        "empirical": empirical(tmp, grid, level, expected),
     }
+
+
+def empirical(tmp, grid, level, expected):
+    # Test real gzip CSV -> Arrow -> Parquet including row order across batches.
+    out = tmp / f"{grid}-stations.parquet"
+    sp.run([BIN, grid, "index", str(level), STATIONS, out], check=True)
+    np.testing.assert_array_equal(pq.read_table(out)["cell"].to_numpy(), expected)
+
+    with BANKS.open(newline="") as f:
+        banks = list(csv.DictReader(f))
+    parent_level = 5 if grid == "h3" else 10
+    indexed, totals = tmp / f"{grid}-banks.parquet", tmp / f"{grid}-totals.parquet"
+    sp.run([BIN, grid, "index", str(level), BANKS, indexed], check=True)
+    sp.run([BIN, grid, "rollup", str(parent_level), indexed, totals], check=True)
+    cells = pq.read_table(indexed)["cell"].to_pylist()
+    groups = {}
+    assert len(cells) == len(banks)
+    for bank, cell in zip(banks, cells):
+        if not bank["lat"]:
+            assert cell is None
+            continue
+        point = (float(bank["lat"]), float(bank["lon"]))
+        assert cell == oracle(grid, [point], level)[0]
+        parent = (
+            h.cell_to_parent(cell, parent_level)
+            if grid == "h3"
+            else s.CellId(cell).parent(parent_level).id()
+        )
+        count, amount = groups.get(parent, (0, 0))
+        groups[parent] = count + 1, amount + int(bank["weight"])
+    rows = pq.read_table(totals).to_pylist()
+    assert rows == [
+        {"cell": c, "count": n, "sum": total}
+        for c, (n, total) in sorted(groups.items())
+    ]
+    largest = max(rows, key=lambda r: r["count"])
+    return {
+        "banks": len(banks),
+        "matched": sum(r["count"] for r in rows),
+        "assets_thousands": sum(int(r["sum"]) for r in rows),
+        "parent_level": parent_level,
+        "occupied_parents": len(rows),
+        "busiest_parent_hex": format(largest["cell"], "x"),
+        "busiest_count": largest["count"],
+        "busiest_assets_thousands": int(largest["sum"]),
+        "max_abs_group_error": max(abs(r["sum"] - groups[r["cell"]][1]) for r in rows),
+    }
+
+
+def check_text(tmp, grid, level):
+    with BANKS.open(newline="") as stream:
+        bank = next(csv.DictReader(stream))
+    lat, lon = float(bank["lat"]), float(bank["lon"])
+    cid = oracle(grid, [(lat, lon)], level)[0]
+    records = [
+        {"lat": lat, "lon": lon, "weight": bank["weight"], "name": bank["name"]},
+        {"lat": "NaN", "lon": lon, "weight": "NA"},
+        {"lat": None, "lon": lon},
+        {"lat": lat, "lon": 181},
+        {"lat": lat},
+    ]
+    for ext, body in [
+        ("json", json.dumps(records)),
+        ("jsonl", "\n".join(map(json.dumps, records))),
+        (
+            "csv",
+            "lat,lon,weight,name\n"
+            + f'{lat},{lon},{bank["weight"]},"A, B"\nNaN,1,NA,\nNULL,1,,\n0,181,,\n1,,,\n',
+        ),
+    ]:
+        src = tmp / f"points.{ext}"
+        src.write_text(body)
+        dst = tmp / f"{grid}-{ext}.parquet"
+        sp.run([BIN, grid, "index", str(level), src, dst], check=True)
+        table = pq.read_table(dst).to_pydict()
+        assert table["cell"] == [cid, None, None, None, None]
+        assert table["weight"] == [float(bank["weight"])] + [None] * 4
+        assert table["name"][0] == ("A, B" if ext == "csv" else bank["name"])
+
+    src = tmp / "ids.jsonl"
+    src.write_text(
+        "\n".join(
+            json.dumps({"cell": c, "weight": w})
+            for c, w in [(cid, 1e16), (str(cid), 1), (cid, -1e16), (cid, "NaN")]
+        )
+    )
+    dest = tmp / f"{grid}-text-totals.parquet"
+    sp.run([BIN, grid, "rollup", str(level), src, dest], check=True)
+    assert pq.read_table(dest).to_pydict() == {
+        "cell": [cid],
+        "count": [3],
+        "sum": [1.0],
+    }
+    snapshot = dest.read_bytes()
+    assert sp.run(
+        [BIN, grid, "rollup", str(level), src, dest], check=False, capture_output=True
+    ).returncode
+    assert dest.read_bytes() == snapshot
+
+    bad = tmp / "bad.parquet"
+    for ext, body in [
+        ("csv", "lat,lon,lat\n1,2,3"),
+        ("csv", "lat,lon\n1,2\ninvalid,3"),
+        ("jsonl", '{"lat":1,"lon":2}\n{"new":1}'),
+    ]:
+        src = tmp / f"bad.{ext}"
+        src.write_text(body)
+        assert sp.run(
+            [BIN, grid, "index", str(level), src, bad], check=False, capture_output=True
+        ).returncode
+        assert not bad.exists()
 
 
 def integration(tmp, grid, points):
@@ -260,52 +425,67 @@ def integration(tmp, grid, points):
 def main():
     if not __debug__:
         raise RuntimeError("Parity checks require Python assertions")
-    points = list(coordinates())
-    root = Path(h3.__file__).parent
 
     def version(*args):
         return sp.check_output(args, text=True).splitlines()[0]
 
+    threads = min(10, os.cpu_count() or 1)
+    digests = {str(p): sha(p.read_bytes()) for p in [STATIONS, BANKS]}
+    for digest in digests.values():
+        assert digest in Path("data/MANIFEST.md").read_text()
+    points = list(coordinates())
+    locations = np.loadtxt(STATIONS, delimiter=",", skiprows=1, usecols=(1, 2))
+    lat, lon = np.ascontiguousarray(locations.T)
+    assert locations.shape == (133041, 2)
     results = {
+        "utc": datetime.now(UTC).isoformat(),
         "host": platform.platform(),
         "cpu": version("sysctl", "-n", "machdep.cpu.brand_string")
         if platform.system() == "Darwin"
         else platform.processor() or platform.machine(),
+        "logical_cpus": os.cpu_count(),
+        "ram_bytes": int(version("sysctl", "-n", "hw.memsize"))
+        if platform.system() == "Darwin"
+        else None,
+        "parallel_workers": threads,
         "rustc": version("rustc", "-V"),
+        "rust_crates": {
+            pkg["name"]: pkg["version"]
+            for pkg in tomllib.loads(Path("Cargo.lock").read_text())["package"]
+            if pkg["name"] in {"h3o", "s2", "arrow-array", "parquet", "geo"}
+        },
+        "release_profile": tomllib.loads(Path("Cargo.toml").read_text())["profile"][
+            "release"
+        ],
+        "zone_tab_sha256": sha(ZONE.read_bytes()),
+        "zone_rows": len(points),
+        "parallel_block_rows": 1024,
+        "rustflags": os.getenv("RUSTFLAGS", ""),
         "clang": version("clang", "--version"),
         "python": platform.python_version(),
         "numpy": np.__version__,
         "pyarrow": pa.__version__,
         "h3_versions": h3.versions(),
         "s2sphere": s.__version__,
-        "source": str(ZONE),
-        "source_sha256": hashlib.sha256(ZONE.read_bytes()).hexdigest(),
-        "source_rows": len(points),
+        "data_sha256": digests,
+        "distinct_coordinates": len(set(zip(lat, lon))),
         "warmups": 1,
+        "runs": 9,
     }
+    if shutil.which("Rscript"):
+        results["R"] = version("Rscript", "--version")
+        results["R_packages"] = {
+            pkg: version("Rscript", "-e", f'cat(as.character(packageVersion("{pkg}")))')
+            for pkg in ("h3r", "h3lib", "s2")
+        }
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
-        lib = root.parent / "lib/libh3.a"
-        sp.run(
-            [
-                "clang",
-                "-std=c11",
-                "-O3",
-                "-ffp-contract=off",
-                "-I",
-                root / "_cy",
-                "benchmarks/reference.c",
-                lib,
-                "-lm",
-                "-o",
-                tmp / "reference",
-            ],
-            check=True,
-        )
+        results["h3_build"] = build(tmp)
         for grid, level in [("h3", 9), ("s2", 16)]:
             integration(tmp, grid, points)
-            results[grid] = measure(tmp, points, grid, level)
-            print(grid, results[grid]["median_ns"], results[grid]["speedup"])
+            check_text(tmp, grid, level)
+            results[grid] = measure(tmp, lat, lon, grid, level, threads)
+            print(grid, results[grid]["median_ms"], results[grid]["speedup"])
     Path("benchmarks/results.json").write_text(json.dumps(results, indent=2) + "\n")
 
 

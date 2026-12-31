@@ -57,7 +57,25 @@ impl Grid {
         let mut ids = Vec::new();
         match self {
             Self::H3 => {
-                if !polygon.is_valid() {
+                // Validate in the same longitude interval that h3o uses for
+                // dateline splitting. Otherwise valid holes can look exterior.
+                let crosses = polygon
+                    .exterior()
+                    .lines()
+                    .any(|l| (l.start.x - l.end.x).abs() > 180.);
+                let valid = if crosses {
+                    polygon
+                        .map_coords(|mut p| {
+                            if p.x < 0. {
+                                p.x += 360.;
+                            }
+                            p
+                        })
+                        .is_valid()
+                } else {
+                    polygon.is_valid()
+                };
+                if !valid {
                     return Err("invalid polygon topology");
                 }
                 let mut tiler = TilerBuilder::new(resolution(level)?)
@@ -79,45 +97,23 @@ impl Grid {
                     }
                     ids.push(u64::from(c))
                 }
+                ids.sort_unstable();
+                ids.dedup();
             }
             Self::S2 => {
-                let region = Region::new(polygon)?;
-                let mut pending: Vec<_> = (0..6).map(CellID::from_face).collect();
-                while let Some(id) = pending.pop() {
-                    let cell = Cell::from(id);
-                    let inside = region.contains(cell.center().0);
-                    let touched = region.touches(&cell);
-                    if !inside && !touched {
-                        continue;
-                    }
-                    if id.level() < level.into() {
-                        if touched {
-                            pending.extend(id.children());
-                        } else {
-                            // No ring meets this interior cell, so every descendant qualifies.
-                            let depth = u64::from(level) - id.level();
-                            if (1_u64 << (2 * depth)) > (limit - ids.len()) as u64 {
-                                return Err("coverage exceeds limit");
-                            }
-                            ids.extend(id.child_iter_at_level(level.into()).map(|c| c.0));
-                        }
-                        continue;
-                    }
-                    if match mode {
-                        Mode::Center => inside,
-                        Mode::Full => inside && !touched,
-                        Mode::Overlap => true,
-                    } {
-                        if ids.len() == limit {
-                            return Err("coverage exceeds limit");
-                        }
-                        ids.push(id.0)
-                    }
+                let (region, mut edges) = Region::new(polygon)?;
+                let mut cover = Cover {
+                    region,
+                    level: level.into(),
+                    mode,
+                    limit,
+                    ids: &mut ids,
+                };
+                for face in 0..6 {
+                    cover.visit(CellID::from_face(face), &mut edges)?;
                 }
             }
         }
-        ids.sort_unstable();
-        ids.dedup();
         Ok(ids.into())
     }
 }
@@ -130,10 +126,9 @@ struct Region {
     east: Vector,
     north: Vector,
     plane: Polygon,
-    edges: Vec<(Vector, Vector)>,
 }
 impl Region {
-    fn new(p: &Polygon) -> Result<Self> {
+    fn new(p: &Polygon) -> Result<(Self, Vec<Edge>)> {
         let ring = &p.exterior().0;
         let mut n = unit(ring[0]);
         for &v in &ring[1..ring.len() - 1] {
@@ -161,13 +156,15 @@ impl Region {
             .chain(p.interiors())
             .flat_map(|r| r.lines().map(|l| (unit(l.start), unit(l.end))))
             .collect();
-        Ok(Self {
-            normal: n,
-            east,
-            north,
-            plane,
+        Ok((
+            Self {
+                normal: n,
+                east,
+                north,
+                plane,
+            },
             edges,
-        })
+        ))
     }
     fn contains(&self, v: Vector) -> bool {
         let d = v.dot(&self.normal);
@@ -176,28 +173,77 @@ impl Region {
                 .plane
                 .intersects(&Point::new(v.dot(&self.east) / d, v.dot(&self.north) / d))
     }
-    fn touches(&self, cell: &Cell) -> bool {
-        // Clip each chord against four inward hemispheres. Radial normalization
-        // preserves all four signs and sweeps precisely the minor arc.
+}
+
+type Edge = (Vector, Vector);
+
+struct Cover<'a> {
+    region: Region,
+    level: u64,
+    mode: Mode,
+    limit: usize,
+    ids: &'a mut Vec<u64>,
+}
+
+impl Cover<'_> {
+    /// Visit in Hilbert order. In-place partitioning lets children reuse a
+    /// prefix of their parent's edge set without allocating a list per cell.
+    fn visit(&mut self, id: CellID, edges: &mut [Edge]) -> Result<()> {
+        let cell = Cell::from(id);
         let normals = [0, 1, 2, 3].map(|k| cell.edge(k).0);
-        self.edges.iter().any(|(a, b)| {
-            let (mut lo, mut hi) = (0_f64, 1_f64);
-            for n in &normals {
-                let x = n.dot(a) + 8. * f64::EPSILON;
-                let y = n.dot(b) + 8. * f64::EPSILON;
-                if x < 0. && y < 0. {
-                    return false;
-                }
-                if x < 0. {
-                    lo = lo.max(x / (x - y))
-                } else if y < 0. {
-                    hi = hi.min(x / (x - y))
-                }
-                if lo > hi {
-                    return false;
-                }
+        let mut count = 0;
+        for i in 0..edges.len() {
+            if touches(&edges[i], &normals) {
+                edges.swap(i, count);
+                count += 1;
             }
-            true
-        })
+        }
+        let depth = self.level - id.level();
+        if count == 0 {
+            if !self.region.contains(cell.center().0) {
+                return Ok(());
+            }
+            if (1_u64 << (2 * depth)) > (self.limit - self.ids.len()) as u64 {
+                return Err("coverage exceeds limit");
+            }
+            self.ids
+                .extend(id.child_iter_at_level(self.level).map(|c| c.0));
+        } else if depth > 0 {
+            for child in id.children() {
+                self.visit(child, &mut edges[..count])?;
+            }
+        } else if match self.mode {
+            Mode::Center => self.region.contains(cell.center().0),
+            Mode::Full => false,
+            Mode::Overlap => true,
+        } {
+            if self.ids.len() == self.limit {
+                return Err("coverage exceeds limit");
+            }
+            self.ids.push(id.0);
+        }
+        Ok(())
     }
+}
+
+// Clip the chord against four inward hemispheres. Radial normalization
+// preserves all four signs and sweeps precisely the minor arc.
+fn touches((a, b): &Edge, normals: &[Vector; 4]) -> bool {
+    let (mut lo, mut hi) = (0_f64, 1_f64);
+    for n in normals {
+        let x = n.dot(a) + 8. * f64::EPSILON;
+        let y = n.dot(b) + 8. * f64::EPSILON;
+        if x < 0. && y < 0. {
+            return false;
+        }
+        if x < 0. {
+            lo = lo.max(x / (x - y))
+        } else if y < 0. {
+            hi = hi.min(x / (x - y))
+        }
+        if lo > hi {
+            return false;
+        }
+    }
+    true
 }

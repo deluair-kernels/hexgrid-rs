@@ -31,6 +31,19 @@ fn s2id(x: u64) -> Result<CellID> {
 fn resolution(level: u8) -> Result<Resolution> {
     Resolution::try_from(level).map_err(|_| "H3 resolution must be 0..15")
 }
+#[inline]
+fn project(a: &[f64], b: &[f64], out: &mut [u64], index: impl Fn(f64, f64) -> u64) -> bool {
+    let mut invalid = false;
+    for ((&x, &y), slot) in a.iter().zip(b).zip(out) {
+        if x.abs() <= 90. && y.abs() <= 180. {
+            *slot = index(x, y);
+        } else {
+            invalid = true;
+        }
+    }
+    invalid
+}
+
 impl Grid {
     pub fn check(self, level: u8) -> Result<()> {
         match self {
@@ -39,46 +52,85 @@ impl Grid {
             _ => Ok(()),
         }
     }
-    /// Invalid coordinates and null inputs become null cells.
+    /// Use up to ten workers on large Arrow columns.
     pub fn index(self, level: u8, lat: &Float64Array, lon: &Float64Array) -> Result<UInt64Array> {
+        let workers = if lat.len() < 32768 {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(10)
+        };
+        self.index_with_threads(level, lat, lon, workers)
+    }
+
+    /// Order-preserving SoA indexing. Limit parallelism when the caller already
+    /// distributes batches across a query engine's worker pool.
+    pub fn index_with_threads(
+        self,
+        level: u8,
+        lat: &Float64Array,
+        lon: &Float64Array,
+        workers: usize,
+    ) -> Result<UInt64Array> {
         self.check(level)?;
         if lat.len() != lon.len() {
             return Err("coordinate length mismatch");
         }
-        if lat.null_count() == 0 && lon.null_count() == 0 {
-            let pairs = lat.values().iter().zip(lon.values().iter());
-            if pairs
-                .clone()
-                .all(|(&a, &b)| a.abs() <= 90. && b.abs() <= 180.)
-            {
-                let values: Vec<u64> = match self {
-                    Self::S2 => pairs
-                        .map(|(&a, &b)| projection::index(a, b, level))
-                        .collect(),
-                    Self::H3 => {
-                        let res = resolution(level)?;
-                        pairs
-                            .map(|(&a, &b)| LatLng::new(a, b).unwrap().to_cell(res).into())
-                            .collect()
-                    }
-                };
-                return Ok(values.into());
-            }
+        if !(1..=256).contains(&workers) {
+            return Err("workers must be in 1..=256");
         }
-        let mut out = UInt64Builder::with_capacity(lat.len());
-        let res = resolution(level).ok();
-        for i in 0..lat.len() {
-            let (a, b) = (lat.value(i), lon.value(i));
-            if !(a.abs() <= 90. && b.abs() <= 180.) || lat.is_null(i) || lon.is_null(i) {
-                out.append_null();
-                continue;
+        let mut values = vec![0; lat.len()];
+        let workers = workers.min((lat.len() / 8192).max(1));
+        let nullable = lat.null_count() != 0 || lon.null_count() != 0;
+        let run = |offset: usize, out: &mut [u64]| {
+            let a = &lat.values()[offset..offset + out.len()];
+            let b = &lon.values()[offset..offset + out.len()];
+            match self {
+                Self::S2 => projection::block(level, a, b, out),
+                Self::H3 => {
+                    let r = resolution(level).unwrap();
+                    project(a, b, out, |x, y| {
+                        LatLng::new(x, y).unwrap().to_cell(r).into()
+                    })
+                }
             }
-            out.append_value(match self {
-                Self::H3 => LatLng::new(a, b).unwrap().to_cell(res.unwrap()).into(),
-                Self::S2 => projection::index(a, b, level),
-            });
-        }
-        Ok(out.finish())
+        };
+        let invalid = if workers == 1 {
+            run(0, &mut values)
+        } else {
+            // Each worker takes another contiguous block as soon as it finishes.
+            // The lock only hands out disjoint mutable slices, never guards math.
+            const BLOCK: usize = 1024;
+            let blocks = std::sync::Mutex::new(values.chunks_mut(BLOCK).enumerate());
+            let worker = || {
+                let mut bad = false;
+                loop {
+                    let next = blocks.lock().unwrap().next();
+                    let Some((i, chunk)) = next else { break };
+                    bad |= run(i * BLOCK, chunk);
+                }
+                bad
+            };
+            std::thread::scope(|scope| {
+                let tasks: Vec<_> = (1..workers).map(|_| scope.spawn(worker)).collect();
+                let mut bad = worker();
+                for task in tasks {
+                    bad |= task.join().unwrap();
+                }
+                bad
+            })
+        };
+        // Zero is reserved in both grids. Never interpret payloads under
+        // Arrow nulls as valid cells, even for sliced validity buffers.
+        let nulls = (invalid || nullable).then(|| {
+            values
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| id != 0 && lat.is_valid(i) && lon.is_valid(i))
+                .collect()
+        });
+        Ok(UInt64Array::new(values.into(), nulls))
     }
     pub fn parent(self, id: u64, level: u8) -> Result<u64> {
         self.check(level)?;
@@ -109,6 +161,9 @@ impl Grid {
         let mut out = LargeListBuilder::new(UInt64Builder::new());
         let mut left = limit;
         let over = "expansion exceeds limit";
+        let mut seen = HashSet::new();
+        let mut queue = Vec::new();
+        let mut disk = Vec::new();
         if let Expansion::Children(l) = op {
             self.check(l)?
         }
@@ -121,7 +176,9 @@ impl Grid {
                         if c.resolution() > r {
                             return Err("child coarser than input");
                         }
-                        left = left.checked_sub(c.children_count(r) as usize).ok_or(over)?;
+                        left = left
+                            .checked_sub(usize::try_from(c.children_count(r)).map_err(|_| over)?)
+                            .ok_or(over)?;
                         for v in c.children(r) {
                             out.values().append_value(u64::from(v))
                         }
@@ -143,16 +200,28 @@ impl Grid {
                         if h3o::max_grid_disk_size(k) > left as u64 {
                             return Err(over);
                         }
-                        let disk: Vec<_> = c.grid_disk(k);
+                        disk.clear();
+                        for v in c.grid_disk_fast(k) {
+                            if let Some(v) = v {
+                                disk.push(v);
+                            } else {
+                                // A pentagon invalidates the entire fast traversal.
+                                disk.clear();
+                                disk.extend(c.grid_disk_safe(k));
+                                break;
+                            }
+                        }
                         left -= disk.len();
-                        for v in disk {
+                        for &v in &disk {
                             out.values().append_value(u64::from(v))
                         }
                     }
                     (Self::S2, Expansion::Disk(k)) => {
                         let c = s2id(id)?;
-                        let mut seen = HashSet::from([c]);
-                        let mut queue = vec![c];
+                        seen.clear();
+                        queue.clear();
+                        seen.insert(c);
+                        queue.push(c);
                         let mut start = 0;
                         for _ in 0..k {
                             let end = queue.len();
@@ -172,7 +241,7 @@ impl Grid {
                             start = end;
                         }
                         left = left.checked_sub(queue.len()).ok_or(over)?;
-                        for v in queue {
+                        for &v in &queue {
                             out.values().append_value(v.0)
                         }
                     }
@@ -188,7 +257,14 @@ impl Grid {
                 let mut cells = ids.iter().flatten().map(h3).collect::<Result<Vec<_>>>()?;
                 cells.sort_unstable();
                 cells.dedup();
-                CellIndex::compact(&mut cells).map_err(|_| "H3 compaction needs one resolution")?;
+                if cells
+                    .first()
+                    .is_some_and(|first| cells.iter().any(|c| c.resolution() != first.resolution()))
+                {
+                    cells = compact_mixed(cells)?;
+                } else {
+                    CellIndex::compact(&mut cells).map_err(|_| "H3 compaction failed")?;
+                }
                 cells.into_iter().map(u64::from).collect()
             }
             Self::S2 => {
@@ -237,7 +313,7 @@ impl Rollup {
                 .groups
                 .entry(self.grid.parent(id, self.level)?)
                 .or_default();
-            *count += 1;
+            *count = count.checked_add(1).ok_or("count overflow")?;
             let t = *sum + x;
             if !t.is_finite() {
                 return Err("non-finite weight or sum");
@@ -267,4 +343,37 @@ impl Rollup {
         }
         Ok((ids.into(), counts.into(), sums.into()))
     }
+}
+
+/// Merge complete sibling sets from the leaves up, then remove descendants
+/// covered by explicit ancestors. H3's own compact handles pentagon arity.
+fn compact_mixed(cells: Vec<CellIndex>) -> Result<Vec<CellIndex>> {
+    let mut levels: [Vec<CellIndex>; 16] = Default::default();
+    for c in cells {
+        levels[usize::from(c.resolution())].push(c);
+    }
+    let mut kept = HashSet::new();
+    for depth in (0..16).rev() {
+        let mut batch = std::mem::take(&mut levels[depth]);
+        batch.sort_unstable();
+        batch.dedup();
+        CellIndex::compact(&mut batch).map_err(|_| "H3 compaction failed")?;
+        for c in batch {
+            let r = usize::from(c.resolution());
+            if r < depth {
+                levels[r].push(c);
+            } else {
+                kept.insert(c);
+            }
+        }
+    }
+    Ok(kept
+        .iter()
+        .copied()
+        .filter(|c| {
+            !Resolution::range(Resolution::Zero, c.resolution())
+                .take_while(|&r| r != c.resolution())
+                .any(|r| kept.contains(&c.parent(r).unwrap()))
+        })
+        .collect())
 }

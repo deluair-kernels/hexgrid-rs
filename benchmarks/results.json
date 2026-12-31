@@ -1,9 +1,29 @@
 {
+  "utc": "2026-12-31T07:13:02.250160+00:00",
   "host": "macOS-27.3.1-arm64-arm-64bit",
-  "cpu": "Apple M5 Max",
-  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
-  "clang": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
-  "python": "3.12.14",
+  "cpu": "Apple M4",
+  "logical_cpus": 10,
+  "ram_bytes": 17179869184,
+  "parallel_workers": 10,
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "rust_crates": {
+    "arrow-array": "57.3.3",
+    "geo": "0.34.0",
+    "h3o": "0.12.0",
+    "parquet": "57.3.3",
+    "s2": "0.2.1"
+  },
+  "release_profile": {
+    "opt-level": 3,
+    "lto": "fat",
+    "codegen-units": 1
+  },
+  "zone_tab_sha256": "e2e8e31c4e10f44576c79345e76060591dbb3eef6ce14e006afc8a373caa9593",
+  "zone_rows": 418,
+  "parallel_block_rows": 1024,
+  "rustflags": "-C target-cpu=native",
+  "clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "python": "3.12.13",
   "numpy": "2.6.0",
   "pyarrow": "27.0.0",
   "h3_versions": {
@@ -11,108 +31,329 @@
     "python": "4.5.1"
   },
   "s2sphere": "0.2.5",
-  "source": "/usr/share/zoneinfo/zone.tab",
-  "source_sha256": "e2e8e31c4e10f44576c79345e76060591dbb3eef6ce14e006afc8a373caa9593",
-  "source_rows": 418,
+  "data_sha256": {
+    "data/stations.csv.gz": "48f97b9096716471ee82237cea9de58cbcb060317af3391257ae33b6a08f4da8",
+    "data/banks.csv": "23e6b5ea1a9e61ee8b2cfdf2c2a00696d20f0f27f26d2a621a7542ebaefce526"
+  },
+  "distinct_coordinates": 131613,
   "warmups": 1,
+  "runs": 9,
+  "R": "Rscript (R) version 4.6.2 (2026-10-29)",
+  "R_packages": {
+    "h3r": "0.1.2",
+    "h3lib": "0.1.4",
+    "s2": "1.1.13"
+  },
+  "h3_build": {
+    "url": "https://codeload.github.com/uber/h3/tar.gz/refs/tags/v4.5.0",
+    "sha256": "0da8a392a6ff77e76b60e6a331a49497d0935b6b7b6899da7a3e2786139b0441",
+    "flags": [
+      "-std=gnu11",
+      "-O3",
+      "-mcpu=native",
+      "-flto",
+      "-ffp-contract=off",
+      "-pthread"
+    ]
+  },
   "h3": {
     "level": 9,
-    "rows": 214016,
+    "rows": 133041,
+    "distinct_cells": 130071,
     "samples_ns": {
-      "rust": [
-        31241625,
-        30347208,
-        29771791,
-        30033250,
-        30370250,
-        30660209,
-        34824000,
-        38695000,
-        38614667
+      "rust_1": [
+        24823250,
+        25071042,
+        25020708,
+        25259208,
+        25479917,
+        25656458,
+        25566500,
+        25570792,
+        25429500
       ],
-      "c": [
-        33093000,
-        34453000,
-        33188000,
-        32627000,
-        32543000,
-        33665000,
-        33815000,
-        35069000,
-        33282000
+      "clang_1": [
+        42795000,
+        42714000,
+        42629000,
+        42498000,
+        41857000,
+        42130000,
+        41729000,
+        41904000,
+        42074000
+      ],
+      "rust_10": [
+        3879750,
+        4009542,
+        3997208,
+        4084375,
+        3978708,
+        3938416,
+        4064417,
+        4223583,
+        4444458
+      ],
+      "clang_10": [
+        6097000,
+        6099000,
+        6246000,
+        6206000,
+        6282000,
+        6072000,
+        5702000,
+        5935000,
+        5836000
       ],
       "python": [
-        60991541,
-        59035916,
-        57286375,
-        56840125,
-        57382959,
-        56904000,
-        57165333,
-        58490541,
-        58308000
+        53563208,
+        53389167,
+        53654958,
+        54416166,
+        54628500,
+        54356583,
+        54850500,
+        54481625,
+        54759167
+      ],
+      "r": [
+        62783003,
+        61797857,
+        61688900,
+        61531067,
+        61428070,
+        61223984,
+        61314106,
+        61791897,
+        61999083
       ]
     },
-    "median_ns": {
-      "rust": 30660209,
-      "c": 33282000,
-      "python": 57382959
+    "median_ms": {
+      "rust_1": 25.4295,
+      "clang_1": 42.13,
+      "rust_10": 4.009542,
+      "clang_10": 6.097,
+      "python": 54.416166,
+      "r": 61.6889
     },
     "speedup": {
-      "python": 1.8715775551301688,
-      "c": 1.0855111913946836
+      "rust_1": {
+        "clang_1": 1.6567372539766807,
+        "python": 2.1398834424585615,
+        "r": 2.4258793920446724
+      },
+      "rust_10": {
+        "clang_10": 1.5206225548952974,
+        "python": 13.57166629006505,
+        "r": 15.385522835276449
+      }
     },
-    "checksum_u64": "1774955537217928192",
-    "ids_sha256": "d0644546dc675f95ffde9b6137ed4e349699e453a4f4a687e6fb5917a0f68288"
+    "oracle": "h3.api.basic_int",
+    "inputs_soa_sha256": "5148a3c2ea00988dd21010e7fa482a06505786f4be9b63cfcb3f4958aced88b1",
+    "parity": {
+      "rust_1": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "17622427494675249231",
+        "checksum_delta": 0,
+        "ids_sha256": "f7aafe8bcb14f923e6c59a275771b2e09f001743f7e62eae3fb9a5ab540991a3"
+      },
+      "clang_1": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "17622427494675249231",
+        "checksum_delta": 0,
+        "ids_sha256": "f7aafe8bcb14f923e6c59a275771b2e09f001743f7e62eae3fb9a5ab540991a3"
+      },
+      "rust_10": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "17622427494675249231",
+        "checksum_delta": 0,
+        "ids_sha256": "f7aafe8bcb14f923e6c59a275771b2e09f001743f7e62eae3fb9a5ab540991a3"
+      },
+      "clang_10": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "17622427494675249231",
+        "checksum_delta": 0,
+        "ids_sha256": "f7aafe8bcb14f923e6c59a275771b2e09f001743f7e62eae3fb9a5ab540991a3"
+      },
+      "python": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "17622427494675249231",
+        "checksum_delta": 0,
+        "ids_sha256": "f7aafe8bcb14f923e6c59a275771b2e09f001743f7e62eae3fb9a5ab540991a3"
+      },
+      "r": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "17622427494675249231",
+        "checksum_delta": 0,
+        "ids_sha256": "f7aafe8bcb14f923e6c59a275771b2e09f001743f7e62eae3fb9a5ab540991a3"
+      }
+    },
+    "empirical": {
+      "banks": 4267,
+      "matched": 4172,
+      "assets_thousands": 26615511719,
+      "parent_level": 5,
+      "occupied_parents": 2982,
+      "busiest_parent_hex": "852a100ffffffff",
+      "busiest_count": 27,
+      "busiest_assets_thousands": 108959784,
+      "max_abs_group_error": 0.0
+    }
   },
   "s2": {
     "level": 16,
-    "rows": 214016,
+    "rows": 133041,
+    "distinct_cells": 131098,
     "samples_ns": {
-      "rust": [
-        2445792,
-        2343791,
-        2398625,
-        2362458,
-        2349375,
-        2348125,
-        2393500,
-        2365500,
-        2359875
+      "rust_1": [
+        1532875,
+        1499500,
+        1496958,
+        1492625,
+        1499666,
+        1503042,
+        1520042,
+        1522333,
+        1497250
       ],
-      "c": [
-        2622000,
-        2689000,
-        2655000,
-        2648000,
-        2631000,
-        2648000,
-        2669000,
-        2644000,
-        2631000
+      "clang_1": [
+        1853000,
+        1851000,
+        1850000,
+        1862000,
+        1850000,
+        1852000,
+        1855000,
+        1848000,
+        1852000
+      ],
+      "rust_10": [
+        377458,
+        379667,
+        377541,
+        368459,
+        368375,
+        387125,
+        372333,
+        374500,
+        376667
+      ],
+      "clang_10": [
+        398000,
+        396000,
+        392000,
+        397000,
+        390000,
+        405000,
+        392000,
+        398000,
+        396000
       ],
       "python": [
-        12322334,
-        11978459,
-        12133083,
-        12003375,
-        11847917,
-        11805958,
-        11988458,
-        12309958,
-        12253750
+        8276792,
+        8162958,
+        8170417,
+        8161625,
+        8166500,
+        8127583,
+        8144000,
+        8137416,
+        8135333
+      ],
+      "r": [
+        5325794,
+        4859924,
+        4878044,
+        4857063,
+        4879951,
+        4872084,
+        4853010,
+        4871845,
+        4852057
       ]
     },
-    "median_ns": {
-      "rust": 2362458,
-      "c": 2648000,
-      "python": 12003375
+    "median_ms": {
+      "rust_1": 1.499666,
+      "clang_1": 1.852,
+      "rust_10": 0.376667,
+      "clang_10": 0.396,
+      "python": 8.161625,
+      "r": 4.871845
     },
     "speedup": {
-      "python": 5.080883977619919,
-      "c": 1.1208664873618917
+      "rust_1": {
+        "clang_1": 1.2349416470067336,
+        "python": 5.442295151053635,
+        "r": 3.248620026059136
+      },
+      "rust_10": {
+        "clang_10": 1.0513265032508823,
+        "python": 21.668011798219652,
+        "r": 12.934090323813875
+      }
     },
-    "checksum_u64": "10536761491099484160",
-    "ids_sha256": "1eae9425edf7e3959d2625c0a5c9cd6a0ee346acc28b8e2f800d617bfc9e4e07"
+    "oracle": "s2sphere",
+    "inputs_soa_sha256": "5148a3c2ea00988dd21010e7fa482a06505786f4be9b63cfcb3f4958aced88b1",
+    "parity": {
+      "rust_1": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "5399637697310490624",
+        "checksum_delta": 0,
+        "ids_sha256": "43c443e4ada6ae55db01c7e85efb004527ce3725a9d075ab2d3e7b709605698a"
+      },
+      "clang_1": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "5399637697310490624",
+        "checksum_delta": 0,
+        "ids_sha256": "43c443e4ada6ae55db01c7e85efb004527ce3725a9d075ab2d3e7b709605698a"
+      },
+      "rust_10": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "5399637697310490624",
+        "checksum_delta": 0,
+        "ids_sha256": "43c443e4ada6ae55db01c7e85efb004527ce3725a9d075ab2d3e7b709605698a"
+      },
+      "clang_10": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "5399637697310490624",
+        "checksum_delta": 0,
+        "ids_sha256": "43c443e4ada6ae55db01c7e85efb004527ce3725a9d075ab2d3e7b709605698a"
+      },
+      "python": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "5399637697310490624",
+        "checksum_delta": 0,
+        "ids_sha256": "43c443e4ada6ae55db01c7e85efb004527ce3725a9d075ab2d3e7b709605698a"
+      },
+      "r": {
+        "mismatches": 0,
+        "max_abs_error": 0,
+        "checksum_u64": "5399637697310490624",
+        "checksum_delta": 0,
+        "ids_sha256": "43c443e4ada6ae55db01c7e85efb004527ce3725a9d075ab2d3e7b709605698a"
+      }
+    },
+    "empirical": {
+      "banks": 4267,
+      "matched": 4172,
+      "assets_thousands": 26615511719,
+      "parent_level": 10,
+      "occupied_parents": 3313,
+      "busiest_parent_hex": "89c2590000000000",
+      "busiest_count": 24,
+      "busiest_assets_thousands": 141556616,
+      "max_abs_group_error": 0.0
+    }
   }
 }

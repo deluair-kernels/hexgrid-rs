@@ -1,0 +1,14 @@
+[package]
+name = "hexgrid-cli"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+arrow-array = "57.3.3"
+arrow-schema = "57.3.3"
+hexgrid-core = {path="../hexgrid-core"}
+parquet = {version="57.3.3", default-features=false, features=["arrow","snap","zstd","flate2-zlib-rs"]}
+[[bin]]
+name="hexgrid"
+path="src/main.rs"
